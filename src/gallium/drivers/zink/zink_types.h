@@ -1482,6 +1482,8 @@ struct zink_screen {
    simple_mtx_t semaphores_lock;
    struct util_dynarray semaphores;
    struct util_dynarray fd_semaphores;
+   /* The driver refused to make one (PanVK on kbase): never ask again. */
+   bool no_exportable_semaphore;
 
    unsigned buffer_rebind_counter;
    unsigned image_rebind_counter;
