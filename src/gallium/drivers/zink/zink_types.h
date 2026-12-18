@@ -691,6 +691,8 @@ struct zink_batch_state {
    bool has_work;
    bool has_reordered_work;
    bool has_unsync;
+   /* An exported dma-buf of this batch got no implicit-sync fence. */
+   bool unsynced_export;
 };
 
 static inline struct zink_batch_state *
