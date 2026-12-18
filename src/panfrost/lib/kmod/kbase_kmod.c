@@ -256,6 +256,13 @@ struct kbase_kmod_dev {
     * (kbase_kmod_jm_clean_imports()). */
    simple_mtx_t nc_lock;
    struct list_head nc_bos;
+
+   /* JM, PANVK_KBASE_EXTRES=1: the dma-bufs this process exported, fenced
+    * after each submit (kbase_kmod_jm_fence_dmabufs()). */
+   bool extres;
+   simple_mtx_t extres_lock;
+   struct list_head extres_bos;
+   uint32_t extres_count;
 };
 
 struct kbase_kmod_vm {
@@ -308,6 +315,9 @@ struct kbase_kmod_bo {
    /* On kbase_kmod_dev::nc_bos (nc_link valid). */
    bool nc_listed;
    struct list_head nc_link;
+   /* On kbase_kmod_dev::extres_bos (extres_link valid). */
+   bool extres_listed;
+   struct list_head extres_link;
 };
 
 static void
@@ -2201,6 +2211,15 @@ kbase_kmod_dev_create(int fd, uint32_t flags,
    simple_mtx_init(&kbase_dev->kcpu_export.lock, mtx_plain);
    simple_mtx_init(&kbase_dev->nc_lock, mtx_plain);
    list_inithead(&kbase_dev->nc_bos);
+   simple_mtx_init(&kbase_dev->extres_lock, mtx_plain);
+   list_inithead(&kbase_dev->extres_bos);
+   /* Off by default: without CONFIG_MALI_DMA_FENCE in kbase the extres are
+    * mapped but get no fence, and Zink (same variable) would stop waiting. */
+   kbase_dev->extres =
+      !is_csf && debug_get_bool_option("PANVK_KBASE_EXTRES", false);
+   if (kbase_dev->extres)
+      mesa_logi("kbase: PANVK_KBASE_EXTRES=1: exported dma-bufs get kbase "
+                "fences (needs kbase built with CONFIG_MALI_DMA_FENCE)");
    if (!is_csf) {
       kbase_dev->atom_stride = atom_stride;
       kbase_dev->atom_seq_nr = atom_seq_nr;
@@ -2383,6 +2402,7 @@ kbase_kmod_dev_destroy(struct pan_kmod_dev *dev)
    }
    simple_mtx_destroy(&kbase_dev->kcpu_export.lock);
    simple_mtx_destroy(&kbase_dev->nc_lock);
+   simple_mtx_destroy(&kbase_dev->extres_lock);
 
    if (!kbase_dev->is_csf) {
       simple_mtx_destroy(&kbase_dev->atoms_read_lock);
@@ -3177,6 +3197,15 @@ kbase_kmod_bo_free(struct pan_kmod_bo *bo)
       simple_mtx_unlock(&kbase_dev->nc_lock);
    }
 
+   /* Before the region goes: a fence submit holds the lock until kbase has
+    * looked up every listed VA. */
+   if (kbase_bo->extres_listed) {
+      simple_mtx_lock(&kbase_dev->extres_lock);
+      list_del(&kbase_bo->extres_link);
+      kbase_dev->extres_count--;
+      simple_mtx_unlock(&kbase_dev->extres_lock);
+   }
+
    pan_kmod_bo_cleanup(bo);
 
    /* For SAME_VA regions, munmap() alone tears the whole region down
@@ -3234,9 +3263,23 @@ kbase_kmod_bo_export(struct pan_kmod_bo *bo)
    struct kbase_kmod_bo *kbase_bo =
       container_of(bo, struct kbase_kmod_bo, base);
 
+   struct kbase_kmod_dev *kbase_dev =
+      container_of(bo->dev, struct kbase_kmod_dev, base);
+
    if (kbase_bo->dmabuf_fd < 0) {
       errno = ENOSYS;
       return -1;
+   }
+
+   /* Another process may read it now: fence it after each submit. */
+   if (kbase_dev->extres) {
+      simple_mtx_lock(&kbase_dev->extres_lock);
+      if (!kbase_bo->extres_listed) {
+         list_addtail(&kbase_bo->extres_link, &kbase_dev->extres_bos);
+         kbase_dev->extres_count++;
+         kbase_bo->extres_listed = true;
+      }
+      simple_mtx_unlock(&kbase_dev->extres_lock);
    }
 
    return fcntl(kbase_bo->dmabuf_fd, F_DUPFD_CLOEXEC, 3);
@@ -3832,11 +3875,13 @@ kbase_kmod_job_submit(struct pan_kmod_dev *dev, uint64_t jc,
    return atom.atom_number;
 }
 
-uint64_t
-kbase_kmod_job_submit_dep(struct pan_kmod_dev *dev, uint64_t jc,
-                          uint32_t core_req, struct pan_kmod_bo **bos,
-                          uint32_t nbo, uint64_t dep0, uint8_t dep0_type,
-                          uint64_t dep1, uint8_t dep1_type, bool no_waiter)
+static uint64_t
+kbase_job_submit_dep(struct pan_kmod_dev *dev, uint64_t jc,
+                     uint32_t core_req, struct pan_kmod_bo **bos,
+                     uint32_t nbo, uint64_t dep0, uint8_t dep0_type,
+                     uint64_t dep1, uint8_t dep1_type, bool no_waiter,
+                     struct base_external_resource *ext_res,
+                     uint16_t next_res)
 {
    struct kbase_kmod_dev *kd = container_of(dev, struct kbase_kmod_dev, base);
    if (kd->is_csf) {
@@ -3863,6 +3908,11 @@ kbase_kmod_job_submit_dep(struct pan_kmod_dev *dev, uint64_t jc,
       atom.pre_dep[i].atom_id = use ? (uint8_t)deps[i] : 0;
       atom.pre_dep[i].dependency_type = use ? types[i] : 0;
    }
+   if (next_res) {
+      atom.extres_list = (uintptr_t)ext_res;
+      atom.nr_extres = next_res;
+      atom.core_req |= BASE_JD_REQ_EXTERNAL_RESOURCES;
+   }
 
    struct {
       __u64 seq_nr;
@@ -3883,6 +3933,57 @@ kbase_kmod_job_submit_dep(struct pan_kmod_dev *dev, uint64_t jc,
       return 0;
    }
    return atom.atom_number;
+}
+
+uint64_t
+kbase_kmod_job_submit_dep(struct pan_kmod_dev *dev, uint64_t jc,
+                          uint32_t core_req, struct pan_kmod_bo **bos,
+                          uint32_t nbo, uint64_t dep0, uint8_t dep0_type,
+                          uint64_t dep1, uint8_t dep1_type, bool no_waiter)
+{
+   return kbase_job_submit_dep(dev, jc, core_req, bos, nbo, dep0, dep0_type,
+                               dep1, dep1_type, no_waiter, NULL, 0);
+}
+
+/* PANVK_KBASE_EXTRES=1: queue a dependency-only atom after atom that names
+ * every dma-buf this process exported as an exclusive external resource.
+ * kbase built with CONFIG_MALI_DMA_FENCE puts the atom's fence on them when
+ * it is submitted and signals it once atom completed, so another process (a
+ * compositor) can wait for the GPU. No GPU job waits on a dma-fence.
+ * shortcut: all exported dma-bufs, not only those the submit wrote, get the
+ * fence, and it also waits for the fences already on them; list only the
+ * written ones if consumers' read fences show up in frame times. */
+void
+kbase_kmod_jm_fence_dmabufs(struct pan_kmod_dev *dev, uint64_t atom)
+{
+   struct kbase_kmod_dev *kd = container_of(dev, struct kbase_kmod_dev, base);
+   if (!kd->extres || !atom)
+      return;
+
+   /* Held across JOB_SUBMIT: kbase looks each VA up, none may be freed. */
+   simple_mtx_lock(&kd->extres_lock);
+   const uint32_t n = kd->extres_count;
+   if (!n) {
+      simple_mtx_unlock(&kd->extres_lock);
+      return;
+   }
+   struct base_external_resource *res =
+      n <= UINT16_MAX ? malloc(n * sizeof(*res)) : NULL;
+   if (!res) {
+      simple_mtx_unlock(&kd->extres_lock);
+      mesa_loge("kbase: cannot fence %u exported dma-bufs", n);
+      return;
+   }
+
+   uint32_t i = 0;
+   list_for_each_entry(struct kbase_kmod_bo, bo, &kd->extres_bos, extres_link)
+      res[i++].ext_resource = bo->gpu_va | BASE_EXT_RES_ACCESS_EXCLUSIVE;
+
+   /* ORDER: the fence signals even if atom failed; atom reports that. */
+   kbase_job_submit_dep(dev, 0, BASE_JD_REQ_DEP, NULL, 0, atom,
+                        BASE_JD_DEP_TYPE_ORDER, 0, 0, true, res, n);
+   simple_mtx_unlock(&kd->extres_lock);
+   free(res);
 }
 
 void
