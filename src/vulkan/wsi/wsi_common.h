@@ -202,6 +202,11 @@ struct wsi_device {
    struct {
       /* Don't use the commit-timing protocol for pacing */
       bool disable_timestamps;
+
+      /* sw device only: Wayland still presents through linux-dmabuf
+       * (GPU images, compositor imports) while other platforms keep the
+       * CPU readback path.  Cleared by MESA_VK_WSI_DEBUG=sw. */
+      bool dmabuf;
    } wayland;
 
    /*
@@ -292,6 +297,8 @@ typedef PFN_vkVoidFunction (VKAPI_PTR *WSI_FN_GetPhysicalDeviceProcAddr)(VkPhysi
 struct wsi_device_options {
    bool sw_device;
    bool extra_xwayland_image;
+   /* See wsi_device::wayland.dmabuf. */
+   bool wayland_dmabuf;
    bool emulate_24as32;
 };
 
