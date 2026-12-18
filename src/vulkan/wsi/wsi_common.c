@@ -2928,7 +2928,19 @@ wsi_common_queue_present(const struct wsi_device *wsi,
 #endif
       }
 
-      if (wsi->sw && swapchain->image_info.image_type == WSI_IMAGE_TYPE_CPU &&
+      /* A dma-buf goes to the compositor with no fence it can wait for when
+       * there is no explicit sync and no sync file in the dma-buf (Linux
+       * before 6.0 has neither ioctl, and kbase attaches no fences to the
+       * jobs PanVK submits). Then the compositor can show it half drawn: a
+       * black frame on Mali-G57 under KWin. Wait here, as for a CPU image.
+       */
+      const bool unsynced_dmabuf =
+         swapchain->image_info.image_type == WSI_IMAGE_TYPE_DRM &&
+         !swapchain->image_info.explicit_sync &&
+         swapchain->dma_buf_semaphore == VK_NULL_HANDLE;
+      if (wsi->sw &&
+          (swapchain->image_info.image_type == WSI_IMAGE_TYPE_CPU ||
+           unsynced_dmabuf) &&
           !swapchain->sw_fence_wait_in_present_thread) {
          wsi->WaitForFences(vk_device_to_handle(dev),
                             1, &swapchain->fences[image_index], true, ~0ull);
