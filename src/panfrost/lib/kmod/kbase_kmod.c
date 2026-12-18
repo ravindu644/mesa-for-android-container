@@ -302,10 +302,24 @@ struct kbase_kmod_bo {
     */
    bool cpu_gpu_coherent;
 
+   /* Non-coherent import: goes on kbase_kmod_dev::nc_bos at its first
+    * bo_mmap(), the only way the CPU gets to write it. */
+   bool nc_on_map;
    /* On kbase_kmod_dev::nc_bos (nc_link valid). */
    bool nc_listed;
    struct list_head nc_link;
 };
+
+static void
+kbase_kmod_nc_list(struct kbase_kmod_dev *kd, struct kbase_kmod_bo *bo)
+{
+   simple_mtx_lock(&kd->nc_lock);
+   if (!bo->nc_listed) {
+      list_addtail(&bo->nc_link, &kd->nc_bos);
+      bo->nc_listed = true;
+   }
+   simple_mtx_unlock(&kd->nc_lock);
+}
 
 bool
 kbase_kmod_supports_dmabuf(const struct pan_kmod_dev *dev)
@@ -2695,21 +2709,32 @@ kbase_kmod_import_dmabuf(struct pan_kmod_dev *dev,
     * a v6/v7 device shows the black-dash symptom, then measure.
     *
     * CSF (v10+): on by default only for a GPU without IO coherency whose
-    * kernel has no system-uncached heap (the submit cleans the list too). */
+    * kernel has no system-uncached heap (the submit cleans the list too).
+    *
+    * Only a BO this process CPU-maps (kbase_kmod_bo_mmap()) is cleaned: the
+    * kernel cleaned the CPU caches when kbase mapped the dma-buf at import
+    * (dma_buf_map_attachment without DMA_ATTR_SKIP_CPU_SYNC), and a BO
+    * nobody here maps, such as a client window KWin samples or a WSI image,
+    * gets no CPU writes from us. Cleaning those whole (about 10 MiB per
+    * 1080x2400 buffer) on every submit held glmark2 under KWin at 16 fps.
+    * PANVK_KBASE_IMPORT_SYNC=all cleans every import again. */
    const unsigned bo_arch = pan_arch(dev->props.gpu_id);
+   const char *import_sync = getenv("PANVK_KBASE_IMPORT_SYNC");
+   const bool sync_all = import_sync && !strcmp(import_sync, "all");
    if ((kbase_dev->is_csf || bo_arch <= 9) &&
        !kbase_bo->cpu_gpu_coherent && kbase_bo->cpu_ptr &&
        !(kmod_flags & PAN_KMOD_BO_FLAG_WB_MMAP) &&
-       debug_get_bool_option("PANVK_KBASE_IMPORT_SYNC",
-                             kbase_dev->is_csf ? kbase_dev->csf_import_sync
-                                               : bo_arch == 9)) {
+       (sync_all ||
+        debug_get_bool_option("PANVK_KBASE_IMPORT_SYNC",
+                              kbase_dev->is_csf ? kbase_dev->csf_import_sync
+                                                : bo_arch == 9))) {
       mesa_logw_once("kbase: dma-buf imports are not CPU-coherent; cleaning "
-                     "them before each submit (PANVK_KBASE_IMPORT_SYNC=0 "
-                     "disables)");
-      simple_mtx_lock(&kbase_dev->nc_lock);
-      list_addtail(&kbase_bo->nc_link, &kbase_dev->nc_bos);
-      kbase_bo->nc_listed = true;
-      simple_mtx_unlock(&kbase_dev->nc_lock);
+                     "the CPU-mapped ones before each submit "
+                     "(PANVK_KBASE_IMPORT_SYNC=0 disables, =all cleans "
+                     "every import)");
+      kbase_bo->nc_on_map = true;
+      if (sync_all)
+         kbase_kmod_nc_list(kbase_dev, kbase_bo);
    }
    mesa_log(MESA_LOG_DEBUG, MESA_LOG_TAG, "kbase_kmod_bo_alloc_dmabuf: succeeded for %d, bo_size=%lu, handle=%u", kbase_bo->dmabuf_fd, bo_size, handle);
    mesa_log(MESA_LOG_DEBUG, MESA_LOG_TAG, "kbase: import flags=0x%llx -> va=0x%llx pages=%llu outflags=0x%llx",
@@ -3234,6 +3259,11 @@ kbase_kmod_bo_mmap(struct pan_kmod_bo *bo, UNUSED int prot, UNUSED int flags,
       errno = EINVAL;
       return MAP_FAILED;
    }
+
+   /* Listed for good: writes made before an unmap still need a clean. */
+   if (kbase_bo->nc_on_map)
+      kbase_kmod_nc_list(
+         container_of(bo->dev, struct kbase_kmod_dev, base), kbase_bo);
 
    if (host_addr == NULL || host_addr == kbase_bo->cpu_ptr)
       return kbase_bo->cpu_ptr;
@@ -3910,11 +3940,12 @@ kbase_kmod_job_submit_retry(struct pan_kmod_dev *dev, uint64_t jc,
    return false;
 }
 
-/* Clean the CPU caches of every non-coherent CPU-mapped dma-buf import
- * (see kbase_kmod_import_dmabuf()) so GPU work submitted next sees the CPU's
- * writes. DMA_BUF_IOCTL_SYNC END makes the exporter sync its device
- * attachments, kbase's included. ponytail: whole buffers on every submit;
- * track dirty mappings if this shows up in profiles. */
+/* Clean the CPU caches of every non-coherent dma-buf import this process
+ * CPU-mapped (see kbase_kmod_import_dmabuf()) so GPU work submitted next sees
+ * the CPU's writes. DMA_BUF_IOCTL_SYNC END makes the exporter sync its device
+ * attachments, kbase's included. shortcut: whole buffers on every submit,
+ * since HOST_COHERENT maps stay open and writes cannot be seen; take the
+ * system-uncached heap for them (as on CSF) if this still shows in profiles. */
 void
 kbase_kmod_jm_clean_imports(struct pan_kmod_dev *dev)
 {
