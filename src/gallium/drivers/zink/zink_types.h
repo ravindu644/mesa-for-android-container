@@ -1637,6 +1637,10 @@ struct zink_screen {
       bool broken_cache_semantics;
       bool missing_a8_unorm;
       bool implicit_sync;
+      /* PanVK on kbase JM with PANVK_KBASE_EXTRES=1: kbase fences the
+       * dma-bufs PanVK exports, so a failed semaphore export needs no wait.
+       */
+      bool kbase_dmabuf_fences;
       bool disable_optimized_compile;
       bool always_feedback_loop;
       bool always_feedback_loop_zs;

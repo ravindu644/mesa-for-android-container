@@ -3166,6 +3166,9 @@ init_driver_workarounds(struct zink_screen *screen)
    default:
       break;
    }
+   screen->driver_workarounds.kbase_dmabuf_fences =
+      zink_driverid(screen) == VK_DRIVER_ID_MESA_PANVK &&
+      debug_get_bool_option("PANVK_KBASE_EXTRES", false);
    /* TODO: maybe compile multiple variants for different set counts for compact mode? */
    if (screen->info.props.limits.maxBoundDescriptorSets < ZINK_DESCRIPTOR_ALL_TYPES ||
        zink_debug & (ZINK_DEBUG_COMPACT | ZINK_DEBUG_NOSHOBJ))

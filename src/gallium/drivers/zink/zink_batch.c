@@ -1044,7 +1044,8 @@ zink_end_batch(struct zink_context *ctx)
       }
       bs->has_work = true;
    }
-   bs->unsynced_export = export_failed;
+   bs->unsynced_export =
+      export_failed && !screen->driver_workarounds.kbase_dmabuf_fences;
 
    util_dynarray_foreach(&bs->fences, struct zink_tc_fence*, mfence)
       (*mfence)->deferred_ctx = NULL;
