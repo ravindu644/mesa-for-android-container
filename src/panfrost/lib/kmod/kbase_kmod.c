@@ -2285,8 +2285,11 @@ kbase_kmod_dev_create(int fd, uint32_t flags,
     * without WB_MMAP come from the write-combined system-uncached heap then,
     * like kbase's own HOST_COHERENT mappings. Without that heap, CPU-mapped
     * imports are cleaned before each submit (PANVK_KBASE_IMPORT_SYNC).
-    * PANVK_KBASE_UNCACHED_HEAP=0 = 115 (the cached system heap for all). */
-   if (is_csf && !kbase_dev->heap_is_ion && kbase_dev->dma_heap_fd >= 0 &&
+    * PANVK_KBASE_UNCACHED_HEAP=0 = 115 (the cached system heap for all).
+    * JM is the same: on a Mali-G57 (v9, MT6835) Zink's HOST_COHERENT uploads
+    * came from the cached heap, and cleaning them whole before each submit
+    * held a KWin desktop at 71 fps, against 119 with no cleaning at all. */
+   if (!kbase_dev->heap_is_ion && kbase_dev->dma_heap_fd >= 0 &&
        kbase_dev->coherency_mode == DRM_PANTHOR_GPU_COHERENCY_NONE &&
        debug_get_bool_option("PANVK_KBASE_UNCACHED_HEAP", true)) {
       kbase_dev->dma_heap_uncached_fd =
@@ -2295,7 +2298,7 @@ kbase_kmod_dev_create(int fd, uint32_t flags,
          mesa_logi("kbase: GPU not IO-coherent: HOST_COHERENT dma-heap BOs "
                    "from /dev/dma_heap/system-uncached "
                    "(PANVK_KBASE_UNCACHED_HEAP=0 = 115)");
-      } else {
+      } else if (is_csf) {
          kbase_dev->csf_import_sync = true;
          mesa_logi("kbase: GPU not IO-coherent, /dev/dma_heap/system-uncached "
                    "unavailable (%s): imports cleaned before each submit",
