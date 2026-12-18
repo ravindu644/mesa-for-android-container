@@ -442,6 +442,13 @@ kopper_init_drawable(struct dri_drawable *drawable, bool isPixmap, int alphaBits
 void
 kopper_destroy_drawable(struct dri_drawable *drawable)
 {
+#ifdef VK_USE_PLATFORM_WAYLAND_KHR
+   if (drawable->info.bos.sType == VK_STRUCTURE_TYPE_WAYLAND_SURFACE_CREATE_INFO_KHR) {
+      struct pipe_screen *pscreen = kopper_get_zink_screen(drawable->screen->base.screen);
+      zink_kopper_release_drawable(pscreen, &drawable->info);
+   }
+#endif
+
 #ifdef VK_USE_PLATFORM_XCB_KHR
    if (drawable->info.bos.sType == VK_STRUCTURE_TYPE_XCB_SURFACE_CREATE_INFO_KHR) {
       VkXcbSurfaceCreateInfoKHR *xcb = (VkXcbSurfaceCreateInfoKHR *)&drawable->info.bos;

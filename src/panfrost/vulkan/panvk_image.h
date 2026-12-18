@@ -42,6 +42,10 @@ struct panvk_image {
    uint8_t plane_count;
    struct panvk_image_plane planes[PANVK_MAX_PLANES];
 
+   /* PANVK_EXYNOS_GRALLOC_SIZE: what Samsung's Exynos gralloc would allocate
+    * for this image, so Android can wrap its exported dma-buf. 0 otherwise. */
+   uint64_t exynos_gralloc_size_B;
+
    /* One image each for 2x 4x 8x 16x. We don't support more than 16x. */
    VkImage ms_imgs[4];
 

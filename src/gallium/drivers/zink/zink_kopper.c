@@ -255,16 +255,31 @@ find_dt_entry(struct zink_screen *screen, const struct kopper_displaytarget *cdt
 }
 
 void
+zink_kopper_release_drawable(struct pipe_screen *pscreen,
+                            const struct kopper_loader_info *info)
+{
+   struct zink_screen *screen = zink_screen(pscreen);
+   struct kopper_displaytarget key = { .info = *info };
+   init_dt_type(&key);
+
+   simple_mtx_lock(&screen->dt_lock);
+   if (screen->dts.table) {
+      struct hash_entry *he = find_dt_entry(screen, &key);
+      if (he)
+         _mesa_hash_table_remove(&screen->dts, he);
+   }
+   simple_mtx_unlock(&screen->dt_lock);
+}
+
+void
 zink_kopper_deinit_displaytarget(struct zink_screen *screen, struct kopper_displaytarget *cdt)
 {
    if (!cdt->surface)
       return;
    simple_mtx_lock(&screen->dt_lock);
    struct hash_entry *he = find_dt_entry(screen, cdt);
-   assert(he);
-   /* this deinits the registered entry, which should always be the "right" entry */
-   cdt = he->data;
-   _mesa_hash_table_remove(&screen->dts, he);
+   if (he && he->data == cdt)
+      _mesa_hash_table_remove(&screen->dts, he);
    simple_mtx_unlock(&screen->dt_lock);
    struct kopper_swapchain *cswap = cdt->swapchain;
    cdt->swapchain = NULL;

@@ -691,6 +691,8 @@ struct zink_batch_state {
    bool has_work;
    bool has_reordered_work;
    bool has_unsync;
+   /* An exported dma-buf of this batch got no implicit-sync fence. */
+   bool unsynced_export;
 };
 
 static inline struct zink_batch_state *
@@ -1480,6 +1482,8 @@ struct zink_screen {
    simple_mtx_t semaphores_lock;
    struct util_dynarray semaphores;
    struct util_dynarray fd_semaphores;
+   /* The driver refused to make one (PanVK on kbase): never ask again. */
+   bool no_exportable_semaphore;
 
    unsigned buffer_rebind_counter;
    unsigned image_rebind_counter;
@@ -1635,6 +1639,10 @@ struct zink_screen {
       bool broken_cache_semantics;
       bool missing_a8_unorm;
       bool implicit_sync;
+      /* PanVK on kbase JM with PANVK_KBASE_EXTRES=1: kbase fences the
+       * dma-bufs PanVK exports, so a failed semaphore export needs no wait.
+       */
+      bool kbase_dmabuf_fences;
       bool disable_optimized_compile;
       bool always_feedback_loop;
       bool always_feedback_loop_zs;

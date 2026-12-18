@@ -264,6 +264,13 @@ wsi_wl_use_explicit_sync(struct wsi_wl_display *display, struct wsi_device *devi
           display->wl_syncobj != NULL;
 }
 
+/* CPU readback + wl_shm, unless the device keeps Wayland on linux-dmabuf. */
+static bool
+wsi_wl_use_sw(const struct wsi_device *wsi_device)
+{
+   return wsi_device->sw && !wsi_device->wayland.dmabuf;
+}
+
 enum wsi_wl_fmt_flag {
    WSI_WL_FMT_ALPHA = 1 << 0,
    WSI_WL_FMT_OPAQUE = 1 << 1,
@@ -1792,7 +1799,7 @@ wsi_GetPhysicalDeviceWaylandPresentationSupportKHR(VkPhysicalDevice physicalDevi
 
    struct wsi_wl_display display;
    VkResult ret = wsi_wl_display_init(wsi, &display, wl_display, false,
-                                      wsi_device->sw, "mesa presentation support query");
+                                      wsi_wl_use_sw(wsi_device), "mesa presentation support query");
    if (ret == VK_SUCCESS)
       wsi_wl_display_finish(&display);
 
@@ -1868,7 +1875,7 @@ wsi_wl_surface_get_capabilities(VkIcdSurfaceBase *icd_surface,
 
    if (!wsi_wl_surface->display) {
       if (wsi_wl_display_init(wsi, &temp_display, surface->display, true,
-                              wsi_device->sw, "mesa image count query"))
+                              wsi_wl_use_sw(wsi_device), "mesa image count query"))
          return VK_ERROR_SURFACE_LOST_KHR;
       display = &temp_display;
    }
@@ -1925,7 +1932,7 @@ wsi_wl_surface_check_presentation(VkIcdSurfaceBase *icd_surface,
    struct wsi_wl_display display;
 
    if (wsi_wl_display_init(wsi, &display, surface->display, true,
-                           wsi_device->sw, "mesa check wp_presentation"))
+                           wsi_wl_use_sw(wsi_device), "mesa check wp_presentation"))
       return VK_ERROR_SURFACE_LOST_KHR;
 
    if (has_wp_presentation)
@@ -1959,7 +1966,7 @@ wsi_wl_surface_get_present_modes(VkIcdSurfaceBase *icd_surface,
 
    struct wsi_wl_display display;
    if (wsi_wl_display_init(wsi, &display, surface->display, true,
-                           wsi_device->sw, "mesa present modes query"))
+                           wsi_wl_use_sw(wsi_device), "mesa present modes query"))
       return VK_ERROR_SURFACE_LOST_KHR;
 
    VkPresentModeKHR present_modes[WSI_WL_MAX_PRESENT_MODES];
@@ -2191,7 +2198,7 @@ wsi_wl_surface_get_formats(VkIcdSurfaceBase *icd_surface,
 
    struct wsi_wl_display display;
    if (wsi_wl_display_init(wsi, &display, surface->display, true,
-                           wsi_device->sw, "mesa formats query"))
+                           wsi_wl_use_sw(wsi_device), "mesa formats query"))
       return VK_ERROR_SURFACE_LOST_KHR;
 
    VK_OUTARRAY_MAKE_TYPED(VkSurfaceFormatKHR, out,
@@ -2236,7 +2243,7 @@ wsi_wl_surface_get_formats2(VkIcdSurfaceBase *icd_surface,
 
    struct wsi_wl_display display;
    if (wsi_wl_display_init(wsi, &display, surface->display, true,
-                           wsi_device->sw, "mesa formats2 query"))
+                           wsi_wl_use_sw(wsi_device), "mesa formats2 query"))
       return VK_ERROR_SURFACE_LOST_KHR;
 
    VK_OUTARRAY_MAKE_TYPED(VkSurfaceFormat2KHR, out,
@@ -2529,7 +2536,7 @@ static VkResult wsi_wl_surface_init(struct wsi_wl_surface *wsi_wl_surface,
       return VK_SUCCESS;
 
    result = wsi_wl_display_create(wsi, wsi_wl_surface->base.display,
-                                  wsi_device->sw, &wsi_wl_surface->display);
+                                  wsi_wl_use_sw(wsi_device), &wsi_wl_surface->display);
    if (result != VK_SUCCESS)
       goto fail;
 
@@ -3887,7 +3894,7 @@ wsi_wl_surface_create_swapchain(VkIcdSurfaceBase *icd_surface,
    struct wsi_drm_image_params drm_image_params;
    uint32_t num_drm_modifiers = 0;
    const uint64_t *drm_modifiers = NULL;
-   if (wsi_device->sw) {
+   if (wsi_wl_use_sw(wsi_device)) {
       cpu_image_params = (struct wsi_cpu_image_params) {
          .base.image_type = WSI_IMAGE_TYPE_CPU,
       };

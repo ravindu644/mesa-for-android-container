@@ -94,6 +94,8 @@ wsi_device_init(struct wsi_device *wsi,
    wsi->wants_linear = (WSI_DEBUG & WSI_DEBUG_LINEAR) != 0;
    wsi->x11.extra_xwayland_image = device_options->extra_xwayland_image;
    wsi->wayland.disable_timestamps = (WSI_DEBUG & WSI_DEBUG_NOWLTS) != 0;
+   wsi->wayland.dmabuf = device_options->wayland_dmabuf &&
+                         !(WSI_DEBUG & WSI_DEBUG_SW);
    wsi->emulate_24as32 = device_options->emulate_24as32;
 #define WSI_GET_CB(func) \
    PFN_vk##func func = (PFN_vk##func)proc_addr(pdevice, "vk" #func)
@@ -222,7 +224,7 @@ wsi_device_init(struct wsi_device *wsi,
    WSI_GET_CB(GetImageDrmFormatModifierPropertiesEXT);
    WSI_GET_CB(GetImageMemoryRequirements);
    WSI_GET_CB(GetImageSubresourceLayout);
-   if (!wsi->sw)
+   if (!wsi->sw || wsi->wayland.dmabuf)
       WSI_GET_CB(GetMemoryFdKHR);
    WSI_GET_CB(GetPhysicalDeviceCalibrateableTimeDomainsKHR);
    WSI_GET_CB(GetPhysicalDeviceProperties);
@@ -2926,7 +2928,21 @@ wsi_common_queue_present(const struct wsi_device *wsi,
 #endif
       }
 
-      if (wsi->sw && !swapchain->sw_fence_wait_in_present_thread) {
+      /* A dma-buf goes to the compositor with no fence it can wait for when
+       * there is no explicit sync and no sync file in the dma-buf (Linux
+       * before 6.0 has neither ioctl, and kbase attaches no fences to the
+       * jobs PanVK submits). Then the compositor can show it half drawn: a
+       * black frame on Mali-G57 under KWin. Wait here, as for a CPU image.
+       */
+      const bool unsynced_dmabuf =
+         !wsi->dmabuf_fenced_by_driver &&
+         swapchain->image_info.image_type == WSI_IMAGE_TYPE_DRM &&
+         !swapchain->image_info.explicit_sync &&
+         swapchain->dma_buf_semaphore == VK_NULL_HANDLE;
+      if (wsi->sw &&
+          (swapchain->image_info.image_type == WSI_IMAGE_TYPE_CPU ||
+           unsynced_dmabuf) &&
+          !swapchain->sw_fence_wait_in_present_thread) {
          wsi->WaitForFences(vk_device_to_handle(dev),
                             1, &swapchain->fences[image_index], true, ~0ull);
       }
