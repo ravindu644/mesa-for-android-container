@@ -2725,11 +2725,14 @@ kbase_kmod_import_dmabuf(struct pan_kmod_dev *dev,
     * the GPU reads memory (faux123: black dashes in 32-bit DXVK games).
     * WB_MMAP BOs are flushed by vkFlushMappedMemoryRanges instead.
     *
-    * jm-v7 094: v6/v7 take the same path, but only with
-    * PANVK_KBASE_IMPORT_SYNC=1. The clean is a full DMA_BUF_IOCTL_SYNC of
-    * every listed BO on every submit, O(BO size), and DXVK host-visible
-    * chunks are 32-256 MiB; the A06 (v7) passes without it. Enable it when
-    * a v6/v7 device shows the black-dash symptom, then measure.
+    * jm-v7 094: v6/v7 take the same path. It is on by default when there is
+    * no uncached heap, so every host-visible BO is cached: on a Galaxy S10
+    * (Mali-G76, v7, 4.14 with ION only) Zink's vertex uploads stayed in the
+    * CPU cache and 1 to 5 of 6 draws in a small test came out empty; with
+    * the clean, 0 in 10 runs. With an uncached heap it stays off by default:
+    * the clean is a full DMA_BUF_IOCTL_SYNC of every listed BO on every
+    * submit, O(BO size), DXVK host-visible chunks are 32-256 MiB, and the
+    * A06 (v7) passes without it.
     *
     * CSF (v10+): on by default only for a GPU without IO coherency whose
     * kernel has no system-uncached heap (the submit cleans the list too).
@@ -2750,7 +2753,8 @@ kbase_kmod_import_dmabuf(struct pan_kmod_dev *dev,
        (sync_all ||
         debug_get_bool_option("PANVK_KBASE_IMPORT_SYNC",
                               kbase_dev->is_csf ? kbase_dev->csf_import_sync
-                                                : bo_arch == 9))) {
+                                                : bo_arch == 9 ||
+                                                     kbase_dev->dma_heap_uncached_fd < 0))) {
       mesa_logw_once("kbase: dma-buf imports are not CPU-coherent; cleaning "
                      "the CPU-mapped ones before each submit "
                      "(PANVK_KBASE_IMPORT_SYNC=0 disables, =all cleans "
