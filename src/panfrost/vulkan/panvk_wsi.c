@@ -762,6 +762,10 @@ panvk_wsi_init(struct panvk_physical_device *physical_device)
     * so present fences are backed by the kbase submission timeline.
     */
    physical_device->wsi_device.disable_unordered_submits = uses_kbase;
+   /* Same switch as kbase_kmod's fence atom and Zink's: the exported images
+    * carry kbase's fence, so presenting them needs no CPU wait. */
+   physical_device->wsi_device.dmabuf_fenced_by_driver =
+      uses_kbase && debug_get_bool_option("PANVK_KBASE_EXTRES", false);
 
    /* kbase is not a DRM fd.  The default CPU WSI path presents through
     * MIT-SHM.  Android dma-heaps can also provide shareable

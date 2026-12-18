@@ -2935,6 +2935,7 @@ wsi_common_queue_present(const struct wsi_device *wsi,
        * black frame on Mali-G57 under KWin. Wait here, as for a CPU image.
        */
       const bool unsynced_dmabuf =
+         !wsi->dmabuf_fenced_by_driver &&
          swapchain->image_info.image_type == WSI_IMAGE_TYPE_DRM &&
          !swapchain->image_info.explicit_sync &&
          swapchain->dma_buf_semaphore == VK_NULL_HANDLE;
