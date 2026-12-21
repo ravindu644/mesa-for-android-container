@@ -33,6 +33,8 @@
 #include "vk_object.h"
 #include "vk_util.h"
 
+DEBUG_GET_ONCE_BOOL_OPTION(exynos_gralloc_size, "PANVK_EXYNOS_GRALLOC_SIZE", false)
+
 
 static enum mali_texture_dimension
 panvk_image_type_to_mali_tex_dim(VkImageType type)
@@ -644,6 +646,26 @@ panvk_image_init_layouts(struct panvk_image *image,
 
       if (!is_disjoint(image) && !explicit_info)
          plane_layout.offset_B += image->planes[plane].plane.layout.data_size_B;
+   }
+
+   /* A compositor on Android shows a guest's linear dma-buf without a copy by
+    * wrapping it in a gralloc buffer of the same size. Samsung's Exynos
+    * gralloc (gralloc3, Galaxy S10) maps the file at the size it would have
+    * allocated itself, and the display refuses a smaller buffer: rows aligned
+    * to 16, plus 256 bytes, plus 512 more when the width is not a multiple of
+    * 128, rounded to a page. Only the memory grows; stride and layout stay.
+    * Images laid out by an importer keep their size. */
+   if (debug_get_option_exynos_gralloc_size() && !explicit_info &&
+       image->plane_count == 1 &&
+       image->vk.drm_format_mod == DRM_FORMAT_MOD_LINEAR &&
+       (image->vk.external_handle_types &
+        VK_EXTERNAL_MEMORY_HANDLE_TYPE_DMA_BUF_BIT_EXT)) {
+      const uint64_t row_B =
+         image->planes[0].plane.layout.slices[0].tiled_or_linear.row_stride_B;
+      const uint64_t pad_B = 256 + (image->vk.extent.width % 128 ? 512 : 0);
+      image->exynos_gralloc_size_B =
+         ALIGN_POT(row_B * ALIGN_POT(image->vk.extent.height, 16) + pad_B,
+                   4096);
    }
 
    if (image->bc_gfx) {
@@ -1522,7 +1544,8 @@ panvk_GetImageMemoryRequirements2(VkDevice device,
    pMemoryRequirements->memoryRequirements.memoryTypeBits =
       BITFIELD_MASK(phys_dev->memory.type_count);
    pMemoryRequirements->memoryRequirements.alignment = alignment;
-   pMemoryRequirements->memoryRequirements.size = size;
+   pMemoryRequirements->memoryRequirements.size =
+      MAX2(size, image->exynos_gralloc_size_B);
 
    vk_foreach_struct(sType, ext, pMemoryRequirements->pNext) {
       switch (sType) {

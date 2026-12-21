@@ -160,6 +160,9 @@ zink_kopper_displaytarget_create(struct zink_screen *screen, unsigned tex_usage,
                                  const void *loader_private, unsigned *stride);
 void
 zink_kopper_displaytarget_destroy(struct zink_screen *screen, struct kopper_displaytarget *cdt);
+void
+zink_kopper_release_drawable(struct pipe_screen *pscreen,
+                            const struct kopper_loader_info *info);
 
 
 bool

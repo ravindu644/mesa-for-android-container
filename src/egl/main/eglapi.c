@@ -691,6 +691,13 @@ eglInitialize(EGLDisplay dpy, EGLint *major, EGLint *minor)
          env = os_get_option("MESA_LOADER_DRIVER_OVERRIDE");
       disp->Options.Zink = !kgsl_backend && (!env || !strcmp(env, "zink"));
       disp->Options.Kgsl = kgsl_backend || (env && !strcmp(env, "kgsl"));
+      const char *gallium_driver = os_get_option("GALLIUM_DRIVER");
+      /* Keep Kopper enabled when the user explicitly selected Zink.  The
+       * software Wayland EGL initializer is also how Zink runs without a
+       * DRM render node; clearing this flag routes GL swaps through the
+       * swrast wl_shm uploader instead of PanVK's Vulkan WSI. */
+      const bool zink_requested = (env && !strcmp(env, "zink")) ||
+                                  (gallium_driver && !strcmp(gallium_driver, "zink"));
 
       const char *gallium_hud_env = os_get_option("GALLIUM_HUD");
       disp->Options.GalliumHudWarn =
@@ -705,12 +712,12 @@ eglInitialize(EGLDisplay dpy, EGLint *major, EGLint *minor)
             RETURN_EGL_ERROR(disp, EGL_NOT_INITIALIZED, EGL_FALSE);
          else {
             bool success = false;
-            if (!disp->Options.Zink && !os_get_option("GALLIUM_DRIVER")) {
+            if (!disp->Options.Zink && !gallium_driver) {
                disp->Options.Zink = EGL_TRUE;
                success = _eglDriver.Initialize(disp);
             }
             if (!success) {
-               disp->Options.Zink = EGL_FALSE;
+               disp->Options.Zink = zink_requested;
                disp->Options.ForceSoftware = EGL_TRUE;
                if (!_eglDriver.Initialize(disp))
                   RETURN_EGL_ERROR(disp, EGL_NOT_INITIALIZED, EGL_FALSE);

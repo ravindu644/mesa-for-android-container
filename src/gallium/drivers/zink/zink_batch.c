@@ -865,6 +865,8 @@ submit_queue(void *data, void *gdata, int thread_index)
 
    unsigned i = 0;
    VkSemaphore *sem = bs->signal_semaphores.data;
+   /* flush made these in this order and stopped at the first failure. */
+   const unsigned num_sem = util_dynarray_num_elements(&bs->signal_semaphores, VkSemaphore);
    hash_table_foreach(&bs->exports, entry) {
       struct zink_resource *res = (void*)entry->key;
       /* Add the batch's fence as a write fence if the batch wrote the image,
@@ -872,7 +874,7 @@ submit_queue(void *data, void *gdata, int thread_index)
        */
       if (res->obj->exportable_dmabuf) {
          bool write = entry->data != NULL;
-         for (; res; res = zink_resource(res->base.b.next))
+         for (; res && i < num_sem; res = zink_resource(res->base.b.next))
             zink_screen_import_dmabuf_semaphore(screen, res, sem[i++], write);
       }
 
@@ -976,6 +978,7 @@ zink_end_batch(struct zink_context *ctx)
       }
    }
 
+   bool export_failed = false;
    hash_table_foreach(&bs->exports, entry) {
       struct zink_resource *res = (void*)entry->key;
       if (screen->info.have_KHR_synchronization2) {
@@ -1025,16 +1028,24 @@ zink_end_batch(struct zink_context *ctx)
             zink_context_add_barrier(ctx, i, res);
       }
 
-      if (res->obj->exportable_dmabuf) {
+      /* A driver that cannot export a semaphore (PanVK on kbase) fails here.
+       * Stop at the first failure, so submit_queue() can pair the ones made
+       * with the first exports in the same order.
+       */
+      if (res->obj->exportable_dmabuf && !export_failed) {
          for (; res; res = zink_resource(res->base.b.next)) {
             VkSemaphore sem = zink_create_exportable_semaphore(screen);
-            if (sem) {
-               util_dynarray_append(&ctx->bs->signal_semaphores, sem);
+            if (!sem) {
+               export_failed = true;
+               break;
             }
+            util_dynarray_append(&ctx->bs->signal_semaphores, sem);
          }
       }
       bs->has_work = true;
    }
+   bs->unsynced_export =
+      export_failed && !screen->driver_workarounds.kbase_dmabuf_fences;
 
    util_dynarray_foreach(&bs->fences, struct zink_tc_fence*, mfence)
       (*mfence)->deferred_ctx = NULL;

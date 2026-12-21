@@ -21,6 +21,12 @@ struct base_external_resource {
    uint64_t ext_resource;
 };
 
+/* Low bit of base_external_resource::ext_resource (mali_base_kernel.h). */
+#define BASE_EXT_RES_ACCESS_EXCLUSIVE 1u
+
+/* Dependency-only atom: no job chain (jc 0). */
+#define BASE_JD_REQ_DEP 0u
+
 #define BASE_JD_DEP_TYPE_DATA 1
 #define BASE_JD_DEP_TYPE_ORDER 2
 
@@ -53,6 +59,8 @@ bool kbase_kmod_wait_atom(struct pan_kmod_dev *dev, uint64_t atom_number,
                          int64_t timeout_ns);
 void kbase_kmod_atom_release(struct pan_kmod_dev *dev, uint64_t atom_num);
 void kbase_kmod_jm_clean_imports(struct pan_kmod_dev *dev);
+/* JM, PANVK_KBASE_EXTRES=1: fence the exported dma-bufs until atom completes. */
+void kbase_kmod_jm_fence_dmabufs(struct pan_kmod_dev *dev, uint64_t atom);
 /* JM only: track the time with atoms in flight (enable once, for
  * PANVK_GPU_STATS), and read it in ns. */
 void kbase_kmod_jm_busy_track(struct pan_kmod_dev *dev);

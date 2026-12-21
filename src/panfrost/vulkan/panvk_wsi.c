@@ -725,6 +725,21 @@ panvk_wsi_init(struct panvk_physical_device *physical_device)
 #else
       false;
 #endif
+   /* The CPU readback (sw) path copies every frame twice on Wayland: GPU
+    * image -> readback buffer -> wl_shm, then the compositor uploads the SHM
+    * buffer again.  kbase dma-heap BOs can be shared with the compositor
+    * instead (MT6989 niri/Anland, 2392x1080 glmark2: ~100-135 -> 280-420), so
+    * Wayland uses linux-dmabuf while X11 keeps MIT-SHM, whose servers
+    * (Xvfb, Termux:X11) cannot import these buffers.
+    * PANVK_WSI_WAYLAND_DMABUF=0 restores wl_shm. */
+   const bool wayland_dmabuf =
+#if defined(HAVE_PAN_KMOD_KBASE)
+      uses_kbase && !kbase_dmabuf &&
+      debug_get_bool_option("PANVK_WSI_WAYLAND_DMABUF", true) &&
+      kbase_kmod_supports_dmabuf(physical_device->kmod.dev);
+#else
+      false;
+#endif
    VkResult result;
 
    result = wsi_device_init(&physical_device->wsi_device,
@@ -737,6 +752,7 @@ panvk_wsi_init(struct panvk_physical_device *physical_device)
                                 * fourth image when the server is Xwayland. */
                                .extra_xwayland_image =
                                   kbase_dmabuf && kbase_raw_dri3,
+                               .wayland_dmabuf = wayland_dmabuf,
                             });
    if (result != VK_SUCCESS)
       return result;
@@ -746,6 +762,10 @@ panvk_wsi_init(struct panvk_physical_device *physical_device)
     * so present fences are backed by the kbase submission timeline.
     */
    physical_device->wsi_device.disable_unordered_submits = uses_kbase;
+   /* Same switch as kbase_kmod's fence atom and Zink's: the exported images
+    * carry kbase's fence, so presenting them needs no CPU wait. */
+   physical_device->wsi_device.dmabuf_fenced_by_driver =
+      uses_kbase && debug_get_bool_option("PANVK_KBASE_EXTRES", false);
 
    /* kbase is not a DRM fd.  The default CPU WSI path presents through
     * MIT-SHM.  Android dma-heaps can also provide shareable
@@ -754,7 +774,7 @@ panvk_wsi_init(struct panvk_physical_device *physical_device)
     * Termux:X11/Winlator private raw-FD modifier instead of DRM modifiers.
     */
    physical_device->wsi_device.supports_modifiers =
-      !uses_kbase || (kbase_dmabuf && !kbase_raw_dri3);
+      !uses_kbase || (kbase_dmabuf && !kbase_raw_dri3) || wayland_dmabuf;
    physical_device->wsi_device.can_present_on_device =
       panvk_can_present_on_device;
 

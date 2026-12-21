@@ -407,6 +407,43 @@ get_drm_device_ids(struct panvk_physical_device *device,
    return VK_SUCCESS;
 }
 
+#if defined(HAVE_PAN_KMOD_KBASE) && defined(HAVE_LIBDRM)
+static void
+kbase_set_drm_render_alias(struct panvk_physical_device *device)
+{
+   const char *node = os_get_option("PANVK_KBASE_DRM_NODE");
+   if (!node || !node[0] || !strcmp(node, "0"))
+      return;
+
+   int fd = open(node, O_RDONLY | O_CLOEXEC | O_NONBLOCK | O_NOCTTY);
+   if (fd < 0) {
+      mesa_logw("kbase: cannot open PANVK_KBASE_DRM_NODE=%s: %s", node,
+                strerror(errno));
+      return;
+   }
+
+   struct stat st;
+   char name[sizeof("vgem") - 1];
+   struct drm_version version = {
+      .name_len = sizeof(name),
+      .name = name,
+   };
+   bool is_vgem_render = fstat(fd, &st) == 0 && S_ISCHR(st.st_mode) &&
+                         drmGetNodeTypeFromFd(fd) == DRM_NODE_RENDER &&
+                         drmIoctl(fd, DRM_IOCTL_VERSION, &version) == 0 &&
+                         version.name_len == sizeof(name) &&
+                         !memcmp(name, "vgem", sizeof(name));
+   close(fd);
+
+   if (!is_vgem_render) {
+      mesa_logw("kbase: PANVK_KBASE_DRM_NODE=%s is not a vgem render node", node);
+      return;
+   }
+
+   device->drm.render_rdev = st.st_rdev;
+}
+#endif
+
 static void
 init_shader_caches(struct panvk_physical_device *device,
                    const struct panvk_instance *instance)
@@ -757,6 +794,8 @@ kbase_cpu_sync_signal(UNUSED struct vk_device *device, struct vk_sync *sync,
 {
    struct kbase_cpu_sync *ks = container_of(sync, struct kbase_cpu_sync, sync);
    mtx_lock(&ks->mutex);
+   assert(ks->state != KBASE_CPU_SYNC_WAITING);
+   kbase_sync_file_waiter_free(ks);
    ks->state = KBASE_CPU_SYNC_SIGNALED;
    ks->result = VK_SUCCESS;
    ks->pending_data = NULL;
@@ -772,6 +811,7 @@ kbase_cpu_sync_reset(UNUSED struct vk_device *device, struct vk_sync *sync)
    struct kbase_cpu_sync *ks = container_of(sync, struct kbase_cpu_sync, sync);
    mtx_lock(&ks->mutex);
    assert(ks->state != KBASE_CPU_SYNC_WAITING);
+   kbase_sync_file_waiter_free(ks);
    ks->state = KBASE_CPU_SYNC_RESET;
    ks->result = VK_SUCCESS;
    ks->pending_data = NULL;
@@ -803,6 +843,7 @@ panvk_kbase_sync_set_pending(
     * (e.g. a reused WSI semaphore that was CPU-waited) is legal.  Only an
     * in-progress wait on the old payload would be a genuine bug. */
    assert(ks->state != KBASE_CPU_SYNC_WAITING);
+   kbase_sync_file_waiter_free(ks);
    ks->pending_data = data;
    ks->pending_wait = wait;
    memcpy(ks->targets, targets, sizeof(ks->targets));
@@ -913,6 +954,7 @@ kbase_cpu_sync_wait_one(struct vk_device *device, struct kbase_cpu_sync *ks,
 
          mtx_lock(&ks->mutex);
          if (result == VK_SUCCESS) {
+            kbase_sync_file_waiter_free(ks);
             ks->state = KBASE_CPU_SYNC_SIGNALED;
             ks->pending_data = NULL;
             ks->pending_wait = NULL;
@@ -1005,6 +1047,7 @@ kbase_cpu_sync_move(UNUSED struct vk_device *device, struct vk_sync *dst,
    mtx_lock(&second->mutex);
    assert(ks_src->state != KBASE_CPU_SYNC_WAITING);
    assert(ks_dst->state != KBASE_CPU_SYNC_WAITING);
+   kbase_sync_file_waiter_free(ks_dst);
 
    ks_dst->state = ks_src->state;
    ks_dst->result = ks_src->result;
@@ -1087,8 +1130,6 @@ kbase_cpu_sync_import_sync_file(struct vk_device *device,
                                 struct vk_sync *sync,
                                 int sync_file)
 {
-   struct kbase_cpu_sync *ks = container_of(sync, struct kbase_cpu_sync, sync);
-
    if (sync_file < 0) {
       return vk_errorf(device, VK_ERROR_INVALID_EXTERNAL_HANDLE,
                        "Invalid sync_file fd: %d", sync_file);
@@ -1106,10 +1147,6 @@ kbase_cpu_sync_import_sync_file(struct vk_device *device,
    waiter->fd = fd;
 
    uint64_t targets[PANVK_KBASE_SYNC_TARGET_COUNT] = {0};
-
-   mtx_lock(&ks->mutex);
-   kbase_sync_file_waiter_free(ks);
-   mtx_unlock(&ks->mutex);
 
    panvk_kbase_sync_set_pending(sync, waiter, kbase_sync_file_wait_func, targets,
                                 NULL);
@@ -1477,8 +1514,9 @@ panvk_physical_device_init_kbase(struct panvk_physical_device *device,
       goto fail_kbase;
    }
 
-   /* kbase does not expose DRM nodes, so drm.{render,primary}_rdev are left
-    * zeroed; WSI paths that compare rdev values will simply not match. */
+#if defined(HAVE_LIBDRM)
+   kbase_set_drm_render_alias(device);
+#endif
 
    device->formats.all = pan_format_table(arch);
    device->formats.blendable = pan_blendable_format_table(arch);

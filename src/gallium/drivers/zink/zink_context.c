@@ -4201,6 +4201,17 @@ flush_batch(struct zink_context *ctx, bool sync)
    if (sync)
       sync_flush(ctx, ctx->bs);
 
+   /* A consumer of a dma-buf this batch wrote can only wait for an
+    * implicit-sync fence, and none could be attached (PanVK on kbase cannot
+    * export a semaphore). KWin nested on Wayland commits right after
+    * glFlush(), so the compositor showed half-drawn frames. Finish here.
+    */
+   if (ctx->bs->unsynced_export) {
+      sync_flush(ctx, ctx->bs);
+      zink_screen_timeline_wait(zink_screen(ctx->base.screen),
+                                ctx->bs->fence.batch_id, OS_TIMEOUT_INFINITE);
+   }
+
    if (ctx->bs->is_device_lost) {
       check_device_lost(ctx);
    } else {

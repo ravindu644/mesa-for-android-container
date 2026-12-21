@@ -373,6 +373,13 @@ wsi_drm_init_swapchain_implicit_sync(struct wsi_swapchain *chain)
    if (chain->image_info.explicit_sync)
       return VK_SUCCESS;
 
+   /* CPU images (sw readback) have no dma-buf to attach a sync file to.
+    * This matters once a sw device exports memory for another platform
+    * (wsi_device::wayland.dmabuf): its X11 swapchains are still CPU ones.
+    */
+   if (chain->image_info.image_type != WSI_IMAGE_TYPE_DRM)
+      return VK_SUCCESS;
+
    VkResult result =
       wsi_drm_check_dma_buf_sync_file_import_export(chain->wsi, chain->device);
    if (result == VK_ERROR_FEATURE_NOT_PRESENT)

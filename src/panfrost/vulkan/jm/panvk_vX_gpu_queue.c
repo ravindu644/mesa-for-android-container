@@ -415,6 +415,7 @@ panvk_per_arch(gpu_queue_submit)(struct vk_queue *vk_queue, struct vk_queue_subm
 
    uint64_t targets[PANVK_KBASE_SYNC_TARGET_COUNT] = {0};
    unsigned ntargets = 0;
+   uint64_t submit_last_atom = 0;
 
 #if PAN_ARCH == 9
    BITSET_ZERO(queue->submit_atoms);
@@ -509,6 +510,7 @@ panvk_per_arch(gpu_queue_submit)(struct vk_queue *vk_queue, struct vk_queue_subm
 
          if (last_atom) {
             queue->last_submitted_atom = last_atom;
+            submit_last_atom = last_atom;
             if (ntargets < PANVK_KBASE_SYNC_TARGET_COUNT) {
                targets[ntargets++] = last_atom;
             } else {
@@ -530,6 +532,10 @@ panvk_per_arch(gpu_queue_submit)(struct vk_queue *vk_queue, struct vk_queue_subm
       }
    }
 
+   /* PANVK_KBASE_EXTRES=1: kbase fences the exported dma-bufs until this
+    * work completes, so a compositor waiting on them never shows it half
+    * drawn. The last atom of the submit follows all earlier ones. */
+   kbase_kmod_jm_fence_dmabufs(dev->kmod.dev, submit_last_atom);
 
    if (queue->in_dep) {
       if (ntargets < PANVK_KBASE_SYNC_TARGET_COUNT)
