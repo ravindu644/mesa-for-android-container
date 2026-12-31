@@ -999,9 +999,23 @@ jobs:
         uses: actions/checkout@v7
         with:
           repository: lfdevs/archlinuxarm-PKGBUILDs
-          ref: ${{ (github.event.inputs.tag == 'dev/adreno-main' || github.event.inputs.tag == 'main') && 'freedreno' || github.event.inputs.tag }}
+          ref: ${{ (startsWith(github.event.inputs.tag, 'mesa-') || startsWith(github.event.inputs.tag, 'turnip-')) && github.event.inputs.tag || 'freedreno' }}
           path: archlinuxarm-PKGBUILDs
           fetch-depth: 0
+
+      # The recipe builds a fixed release tag. Only releases have a recipe of
+      # their own, so for a branch it has to be told what to build. The .1 tells
+      # the package from the release's.
+      - name: Point the recipe at the branch
+        if: ${{ !startsWith(github.event.inputs.tag, 'mesa-') && !startsWith(github.event.inputs.tag, 'turnip-') }}
+        shell: bash
+        env:
+          SOURCE_REF: ${{ github.event.inputs.tag }}
+        run: |
+          cd "$GITHUB_WORKSPACE/archlinuxarm-PKGBUILDs/extra/mesa"
+          sed -i -e "s|\"mesa::git+.*\"|\"mesa::git+$GITHUB_SERVER_URL/$GITHUB_REPOSITORY.git#branch=$SOURCE_REF\"|" \
+            -e 's/^pkgrel=.*/&.1/' PKGBUILD
+          grep -F "#branch=$SOURCE_REF" PKGBUILD
 
       - name: Configure Git
         run: |
