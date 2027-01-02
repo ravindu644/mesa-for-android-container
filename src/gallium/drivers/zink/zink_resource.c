@@ -2301,8 +2301,15 @@ resource_create(struct pipe_screen *pscreen,
       if (modifiers_count > 0 && res->modifiers[0] != DRM_FORMAT_MOD_LINEAR)
          goto fail;
 
+      /* The display device makes the buffer exactly as tall as asked. Turnip's
+       * layout rounds the height up to 4 lines, as GMEM stores touch whole 16x4
+       * blocks, and freedreno refuses to import a buffer without them: Xwayland
+       * then fails PixmapFromBuffers with BadAlloc.
+       */
+      struct pipe_resource scanout_templ = templ2;
+      scanout_templ.height0 = align(templ2.height0, 4);
       res->ro_scanout =
-         renderonly_scanout_for_resource(&templ2, screen->ro, &handle);
+         renderonly_scanout_for_resource(&scanout_templ, screen->ro, &handle);
 
       if (!res->ro_scanout)
          goto fail;
